@@ -19,6 +19,7 @@ export function Player({
   onPauseSegment,
   feedbackStatus,
   showVideo,
+  isAdLikely,
 }) {
   const progressColor =
     feedbackStatus === 'correct' ? 'bg-ok' : feedbackStatus === 'incorrect' ? 'bg-pencil' : 'bg-marker';
@@ -32,7 +33,7 @@ export function Player({
     <div className="relative">
       <figure className="relative m-0 overflow-hidden rounded-2xl border-[3px] border-ink bg-ink shadow-hard-lg">
         <div className="relative aspect-video w-full select-none">
-          <div ref={containerRef} className="pointer-events-none h-full w-full" />
+          <div ref={containerRef} className={`h-full w-full ${isAdLikely ? '' : 'pointer-events-none'}`} />
 
           {isFallbackMode && hasStartedSession && (
             <div className="absolute inset-0 flex flex-col items-center justify-center gap-2 bg-paper text-center">
@@ -42,7 +43,7 @@ export function Player({
           )}
 
           {/* Söz videolarında cevap ekranda yazar: dikte sırasında görüntü gizlenir, yalnızca ses çalar */}
-          {hasStartedSession && !showVideo && !isFallbackMode && (
+          {hasStartedSession && !showVideo && !isFallbackMode && !isAdLikely && (
             <div
               aria-hidden="true"
               className="absolute inset-0 flex items-center justify-center gap-[6%] overflow-hidden"
@@ -69,7 +70,16 @@ export function Player({
             </div>
           )}
 
-          {hasStartedSession && (
+          {isAdLikely && hasStartedSession && !isFallbackMode && (
+            <p
+              role="status"
+              className="pointer-events-none absolute left-3 top-3 z-10 m-0 max-w-[75%] rounded-full border-2 border-ink bg-marker px-3 py-1 text-xs font-bold text-ink shadow-hard-sm sm:text-sm"
+            >
+              Reklam oynuyor · “Atla” çıkınca bas, satır sonra kendiliğinden başlar
+            </p>
+          )}
+
+          {hasStartedSession && !isAdLikely && (
             <button
               type="button"
               aria-label={isPlaying ? 'Duraklat' : 'Satırı tekrar dinle'}

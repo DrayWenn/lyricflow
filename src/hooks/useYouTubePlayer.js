@@ -72,6 +72,8 @@ export function useYouTubePlayer({
   const playerRef = useRef(null);
   const rafIdRef = useRef(null);
   const fallbackTimerRef = useRef(null);
+  // Reklam / uzun takılma bekçisi: oynatma istendiği hâlde videonun süresi ilerlemiyorsa
+  const stallTimerRef = useRef(null);
 
   // Stale closure sorunlarını önlemek için güncel değerleri ref'lerde tutuyoruz
   const activeSegmentRef = useRef(activeSegment);
@@ -88,6 +90,8 @@ export function useYouTubePlayer({
   const [playbackRate, setPlaybackRateState] = useState(1);
   const [playerError, setPlayerError] = useState(null);
   const [isFallbackMode, setIsFallbackMode] = useState(false);
+  // YouTube reklam gösteriyor (ya da video uzun süre takıldı): kullanıcı "Atla"ya basabilsin diye görüntü açılır
+  const [isAdLikely, setIsAdLikely] = useState(false);
 
   useEffect(() => {
     activeSegmentRef.current = activeSegment;
@@ -101,6 +105,65 @@ export function useYouTubePlayer({
   useEffect(() => {
     onSegmentEndRef.current = onSegmentEnd;
   }, [onSegmentEnd]);
+
+  const stopStallWatch = useCallback(() => {
+    if (stallTimerRef.current !== null) {
+      clearInterval(stallTimerRef.current);
+      stallTimerRef.current = null;
+    }
+    setIsAdLikely(false);
+  }, []);
+
+  /**
+   * Oynatma istendikten sonra video süresi 1,5 sn boyunca ilerlemezse reklam (veya takılma) var sayılır.
+   * Süre yeniden ilerlemeye başlayınca bayrak kalkar; reklam sonrası video yanlış yerdeyse satırın başına sarılır.
+   */
+  const startStallWatch = useCallback((seg) => {
+    if (stallTimerRef.current !== null) clearInterval(stallTimerRef.current);
+    setIsAdLikely(false);
+    let lastTime = null;
+    let stalledSince = performance.now();
+    let flagged = false;
+
+    stallTimerRef.current = setInterval(() => {
+      const player = playerRef.current;
+      if (!player || typeof player.getCurrentTime !== 'function') return;
+      if (hasEndedSegmentRef.current) {
+        clearInterval(stallTimerRef.current);
+        stallTimerRef.current = null;
+        setIsAdLikely(false);
+        return;
+      }
+      const now = player.getCurrentTime();
+      if (typeof now !== 'number' || Number.isNaN(now)) return;
+
+      const advanced = lastTime !== null && Math.abs(now - lastTime) > 0.04;
+      lastTime = now;
+
+      if (!advanced) {
+        if (!flagged && performance.now() - stalledSince > 1500) {
+          flagged = true;
+          setIsAdLikely(true);
+        }
+        return;
+      }
+
+      stalledSince = performance.now();
+      if (flagged) {
+        flagged = false;
+        setIsAdLikely(false);
+        // Reklamdan sonra video baştan ya da başka yerden başlamış olabilir
+        const current = activeSegmentRef.current || seg;
+        if (current && (now < current.start - 1.5 || now > current.end + 1.5)) {
+          try {
+            player.seekTo(Math.max(0, current.start - AUDIO_LEAD_IN), true);
+          } catch {
+            // Yoksay
+          }
+        }
+      }
+    }, 250);
+  }, []);
 
   const stopTrackingLoop = useCallback(() => {
     if (rafIdRef.current !== null) {
@@ -145,6 +208,7 @@ export function useYouTubePlayer({
         if (now >= effectiveEnd && !hasEndedSegmentRef.current) {
           hasEndedSegmentRef.current = true;
           stopTrackingLoop();
+          stopStallWatch();
           try {
             player.pauseVideo();
           } catch {
@@ -168,7 +232,7 @@ export function useYouTubePlayer({
     };
 
     rafIdRef.current = requestAnimationFrame(tick);
-  }, [stopTrackingLoop]);
+  }, [stopTrackingLoop, stopStallWatch]);
 
   // YouTube Player kurulumu ve temizliği (Memory leak & StrictMode korumalı)
   useEffect(() => {
@@ -275,6 +339,10 @@ export function useYouTubePlayer({
     return () => {
       isMounted = false;
       stopTrackingLoop();
+      if (stallTimerRef.current !== null) {
+        clearInterval(stallTimerRef.current);
+        stallTimerRef.current = null;
+      }
       if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
         window.speechSynthesis.cancel();
       }
@@ -356,11 +424,12 @@ export function useYouTubePlayer({
         const seekTarget = Math.max(0, seg.start - AUDIO_LEAD_IN);
         playerRef.current.seekTo(seekTarget, true);
         playerRef.current.playVideo();
+        startStallWatch(seg);
       } catch {
         playFallbackSegment(seg);
       }
     },
-    [isFallbackMode, playFallbackSegment]
+    [isFallbackMode, playFallbackSegment, startStallWatch]
   );
 
   /**
@@ -368,6 +437,7 @@ export function useYouTubePlayer({
    */
   const pauseSegment = useCallback(() => {
     stopTrackingLoop();
+    stopStallWatch();
     setIsPlaying(false);
 
     if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
@@ -381,7 +451,7 @@ export function useYouTubePlayer({
         // Yoksay
       }
     }
-  }, [stopTrackingLoop]);
+  }, [stopTrackingLoop, stopStallWatch]);
 
   /**
    * Oynatma hızını (örn. 1x veya 0.75x yavaş dinleme) günceller.
@@ -420,6 +490,7 @@ export function useYouTubePlayer({
     playerError,
     isFallbackMode,
     setIsFallbackMode,
+    isAdLikely,
     playSegment,
     pauseSegment,
     changePlaybackRate,

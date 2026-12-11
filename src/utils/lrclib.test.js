@@ -71,6 +71,17 @@ describe('pickBestMatch', () => {
   it('videonun süresine en yakın senkron sözü seçer', () => {
     expect(pickBestMatch(results, 242).syncedLyrics).toBe('b');
   });
+  it('zamanlaması diğerlerinden ayrışan kaydı değil, uzlaşılan kaydı seçer', () => {
+    const good = '[00:10.00] We are walking home\n[00:14.00] under the quiet moon\n[00:18.00] nobody waits outside\n[00:22.00] the bus is late again';
+    const shifted = '[00:13.00] We are walking home\n[00:17.00] under the quiet moon\n[00:21.00] nobody waits outside\n[00:25.00] the bus is late again';
+    const pool = [
+      { id: 1, duration: 200, syncedLyrics: shifted },
+      { id: 2, duration: 201, syncedLyrics: good },
+      { id: 3, duration: 199, syncedLyrics: good },
+      { id: 4, duration: 200, syncedLyrics: good.replace('10.00', '10.10') },
+    ];
+    expect(pickBestMatch(pool, 200).id).not.toBe(1);
+  });
   it('senkron söz yoksa null döner', () => {
     expect(pickBestMatch([{ duration: 1, syncedLyrics: null }], 1)).toBeNull();
   });

@@ -132,16 +132,18 @@ export default function App() {
   // Videoyla sözler arasında kayma varsa şarkı başına senkron ayarı
   const [offsets, setOffsets] = useState(loadOffsets);
   const offset = offsets[selectedSong.id] || 0;
+  // Videonun başındaki sessizlik gibi ölçülmüş kayma şarkı verisinde gelir, kullanıcı ayarı onun üstüne eklenir
+  const totalOffset = (selectedSong.lyricsOffset || 0) + offset;
   const segments = useMemo(
     () =>
-      offset
+      totalOffset
         ? rawSegments.map((seg) => ({
             ...seg,
-            start: Math.max(0, seg.start + offset),
-            end: Math.max(0.5, seg.end + offset),
+            start: Math.max(0, seg.start + totalOffset),
+            end: Math.max(0.5, seg.end + totalOffset),
           }))
         : rawSegments,
-    [rawSegments, offset]
+    [rawSegments, totalOffset]
   );
   const nudgeOffset = useCallback(
     (delta) => {
@@ -184,6 +186,7 @@ export default function App() {
     currentTime,
     segmentProgress,
     isFallbackMode,
+    isAdLikely,
     playSegment,
     pauseSegment,
     playbackRate,
@@ -460,6 +463,7 @@ export default function App() {
             onPauseSegment={pauseSegment}
             feedbackStatus={feedback?.status}
             showVideo={showVideo}
+            isAdLikely={isAdLikely}
           />
         </div>
 

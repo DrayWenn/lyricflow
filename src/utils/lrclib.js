@@ -7,8 +7,9 @@
  */
 
 const API = 'https://lrclib.net/api/search';
-// v2: albüm sürümüne göre seçilen sözler (v1 klip süresine göre seçmişti)
-const CACHE_KEY = 'lyricflow_lrc_cache_v2';
+const GET_API = 'https://lrclib.net/api/get';
+// v3: her hazır şarkı için doğrulanmış LRCLIB kaydı sabitlendi; diğerleri uzlaşmayla seçilir
+const CACHE_KEY = 'lyricflow_lrc_cache_v3';
 
 const MAX_SEGMENT = 8.5; // saniye
 // Bir kelimeyi söylemek ortalama ~0.45 sn sürer; satırdan sonra enstrümantal
@@ -99,14 +100,48 @@ export function lrcToSegments(lines) {
   return segments;
 }
 
-/** Aday listesinden videonun süresine en yakın senkron sözü seçer. */
+const median = (arr) => {
+  const v = [...arr].sort((a, b) => a - b);
+  return v.length ? v[Math.floor(v.length / 2)] : Infinity;
+};
+
+/** İki söz dosyasının satır başlangıçları arasındaki tipik (medyan) zaman farkı, saniye. */
+export function timingDistance(a, b) {
+  if (a.length === 0 || b.length === 0) return Infinity;
+  const one = (x, y) => median(x.map((s) => Math.min(...y.map((t) => Math.abs(s.start - t.start)))));
+  return Math.max(one(a, b), one(b, a));
+}
+
+/**
+ * Aday listesinden sözü seçer. LRCLIB'e herkes söz yükleyebildiği için zamanlaması bozuk
+ * kayıtlar da olur: albüm süresine uyan adaylar içinden diğerlerinin çoğuyla aynı
+ * zamanlamayı paylaşan (uzlaşılan) kayıt seçilir. Tek aday varsa süreye en yakını döner.
+ */
 export function pickBestMatch(results, duration) {
   const synced = (Array.isArray(results) ? results : []).filter((r) => r && r.syncedLyrics);
   if (synced.length === 0) return null;
-  if (!duration) return synced[0];
-  return synced.reduce((best, r) =>
-    Math.abs(r.duration - duration) < Math.abs(best.duration - duration) ? r : best
-  );
+  const closest = duration
+    ? synced.reduce((best, r) =>
+        Math.abs(r.duration - duration) < Math.abs(best.duration - duration) ? r : best
+      )
+    : synced[0];
+  if (!duration) return closest;
+
+  const pool = synced.filter((r) => Math.abs(r.duration - duration) <= 2);
+  if (pool.length < 3) return closest;
+
+  const parsed = pool.map((r) => ({ r, segs: lrcToSegments(parseLrc(r.syncedLyrics)) }));
+  let best = null;
+  for (const cand of parsed) {
+    if (cand.segs.length < 4) continue;
+    const dists = parsed.filter((o) => o !== cand).map((o) => timingDistance(cand.segs, o.segs));
+    const agree = dists.filter((d) => d <= 0.35).length;
+    const spread = median(dists);
+    if (!best || agree > best.agree || (agree === best.agree && spread < best.spread)) {
+      best = { r: cand.r, agree, spread };
+    }
+  }
+  return best ? best.r : closest;
 }
 
 function readCache() {
@@ -128,7 +163,21 @@ function writeCache(cache) {
 /** Şarkının segmentlerini döndürür: önce önbellek, yoksa LRCLIB. */
 export async function fetchSegments(song, { signal } = {}) {
   const cache = readCache();
-  if (cache[song.id]) return lrcToSegments(parseLrc(cache[song.id]));
+  const key = song.lrclibId ? `${song.id}#${song.lrclibId}` : song.id;
+  if (cache[key]) return lrcToSegments(parseLrc(cache[key]));
+
+  // Hazır şarkılar: elle doğrulanmış kayıt doğrudan çekilir
+  if (song.lrclibId) {
+    const res = await fetch(`${GET_API}/${song.lrclibId}`, { signal });
+    if (res.ok) {
+      const rec = await res.json();
+      if (rec?.syncedLyrics) {
+        cache[key] = rec.syncedLyrics;
+        writeCache(cache);
+        return lrcToSegments(parseLrc(rec.syncedLyrics));
+      }
+    }
+  }
 
   const params = new URLSearchParams({ track_name: song.title, artist_name: song.artist });
   const res = await fetch(`${API}?${params}`, { signal });
@@ -136,7 +185,7 @@ export async function fetchSegments(song, { signal } = {}) {
   const match = pickBestMatch(await res.json(), song.duration);
   if (!match) return [];
 
-  cache[song.id] = match.syncedLyrics;
+  cache[key] = match.syncedLyrics;
   writeCache(cache);
   return lrcToSegments(parseLrc(match.syncedLyrics));
 }
